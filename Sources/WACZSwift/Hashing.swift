@@ -67,6 +67,7 @@ public enum WACZError: Error, CustomStringConvertible {
     case invalidWARC(String)
     case invalidCDX(String)
     case invalidWACZ(String)
+    case invalidPagesFile(String)
     case invalidDatapackage(String)
     case validationFailed(String)
     case signingFailed(String)
@@ -77,6 +78,7 @@ public enum WACZError: Error, CustomStringConvertible {
         case .invalidWARC(let msg): return "Invalid WARC: \(msg)"
         case .invalidCDX(let msg): return "Invalid CDX: \(msg)"
         case .invalidWACZ(let msg): return "Invalid WACZ: \(msg)"
+        case .invalidPagesFile(let msg): return "Invalid pages file: \(msg)"
         case .invalidDatapackage(let msg): return "Invalid datapackage: \(msg)"
         case .validationFailed(let msg): return "Validation failed: \(msg)"
         case .signingFailed(let msg): return "Signing failed: \(msg)"

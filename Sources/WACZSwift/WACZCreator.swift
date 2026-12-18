@@ -60,15 +60,29 @@ public struct WACZCreator: Sendable {
     public func create(options: WACZCreatorOptions) throws {
         let fm = FileManager.default
 
+        // Options silently dropped under --copy-pages: warn instead of
+        // dropping them without a message (upstream is silent here).
+        if options.copyPages {
+            if options.splitSeeds?.isEmpty == false {
+                print("Warning: --split-seeds is ignored when --copy-pages is set")
+            }
+            if options.extractText {
+                print("Warning: --extract-text has no effect when --copy-pages is set")
+            }
+        }
+
         // --copy-pages (upstream py-wacz wacz/main.py): validate the passed
         // pages file before any output is written and keep its bytes to copy
         // as-is. Invalid pages aborts creation with no archive written.
+        // The file is read once: the validated bytes are the copied bytes.
         var copiedPagesData: Data?
         if options.copyPages, let customPagesURL = options.customPages {
-            guard PageSerializer().validatePagesJSONLFile(at: customPagesURL) else {
-                throw WACZError.invalidWACZ("Unable to create WACZ without valid pages.jsonl file: \(customPagesURL.lastPathComponent)")
+            let pagesData = try? Data(contentsOf: customPagesURL)
+            guard let pagesData,
+                  PageSerializer().validatePagesJSONL(data: pagesData, filename: customPagesURL.lastPathComponent) else {
+                throw WACZError.invalidPagesFile("Unable to create WACZ without valid pages.jsonl file: \(customPagesURL.lastPathComponent)")
             }
-            copiedPagesData = try Data(contentsOf: customPagesURL)
+            copiedPagesData = pagesData
         }
 
         // Remove existing output file
@@ -101,6 +115,12 @@ public struct WACZCreator: Sendable {
         } else if !options.copyPages {
             pages = try detector.detectPages(from: options.inputs)
         } else {
+            // --copy-pages without --pages: upstream writes no
+            // pages/pages.jsonl at all in this case (wacz/main.py gates
+            // both the copy and every generation block on copy_pages /
+            // pages presence). Parity: keep the pageless archive, but warn
+            // — it will fail validation (missing pages/pages.jsonl).
+            print("Warning: --copy-pages without --pages: no pages file copied; archive will fail validation")
             pages = []
         }
 
@@ -157,9 +177,11 @@ public struct WACZCreator: Sendable {
         // warning and creation continues (upstream wacz/main.py).
         if let extraPagesURL = options.extraPages {
             if options.copyPages {
-                if PageSerializer().validatePagesJSONLFile(at: extraPagesURL) {
+                // Read once: the validated bytes are the copied bytes.
+                let extraData = try? Data(contentsOf: extraPagesURL)
+                if let extraData,
+                   PageSerializer().validatePagesJSONL(data: extraData, filename: extraPagesURL.lastPathComponent) {
                     print("Copying passed extraPages.jsonl file to WACZ")
-                    let extraData = try Data(contentsOf: extraPagesURL)
                     try addDeflateEntry(to: archive, path: extraPagesIndex, data: extraData)
                 } else {
                     print("Ignoring invalid extraPages.jsonl file")

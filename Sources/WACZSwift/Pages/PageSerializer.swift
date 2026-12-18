@@ -26,18 +26,26 @@ public struct PageSerializer: Sendable {
         return Data((joined + "\n").utf8)
     }
 
-    /// Validate a pages JSONL file the way upstream py-wacz does
+    /// Validate pages JSONL bytes the way upstream py-wacz does
     /// (`validate_pages_jsonl_file` in wacz/util.py): the filename must end
     /// in `.jsonl`, line 1 must be a JSON object with `format` and `id` keys,
     /// and every later line must be a JSON object with `url` and `ts` keys.
     /// On the first bad line the upstream reason is printed and false is
     /// returned. An empty `.jsonl` file has no lines to fail and is valid,
     /// matching upstream. Unknown fields are irrelevant to validation.
-    public func validatePagesJSONLFile(at url: URL) -> Bool {
-        let filename = url.lastPathComponent
-        guard filename.lowercased().hasSuffix(".jsonl") else { return false }
+    ///
+    /// Internal: `WACZCreator` reads the file `Data` once and passes those
+    /// same bytes here and to the archive writer, so the bytes copied are
+    /// the bytes validated. The extension check lowercases the filename,
+    /// as upstream does (`filename.lower().endswith(".jsonl")`,
+    /// wacz/util.py:115), so `.JSONL` is accepted.
+    func validatePagesJSONL(data: Data, filename: String) -> Bool {
+        guard filename.lowercased().hasSuffix(".jsonl") else {
+            print("File \(filename) is invalid JSONL")
+            return false
+        }
 
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+        guard let text = String(data: data, encoding: .utf8) else {
             print("File \(filename) is invalid JSONL")
             return false
         }
@@ -65,6 +73,18 @@ public struct PageSerializer: Sendable {
             }
         }
         return true
+    }
+
+    /// File-based convenience wrapper over `validatePagesJSONL(data:filename:)`.
+    /// Internal: no external callers need it; `WACZCreator` validates from
+    /// the single `Data` read it copies into the archive.
+    func validatePagesJSONLFile(at url: URL) -> Bool {
+        let filename = url.lastPathComponent
+        guard let data = try? Data(contentsOf: url) else {
+            print("File \(filename) is invalid JSONL")
+            return false
+        }
+        return validatePagesJSONL(data: data, filename: filename)
     }
 
     /// Deserialize pages from JSONL data.
