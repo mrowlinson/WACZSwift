@@ -32,7 +32,7 @@ struct CreateCommand: ParsableCommand {
     @Option(name: .shortAndLong, help: "Custom pages JSONL file")
     var pages: String?
 
-    @Flag(name: [.customLong("copy-pages")], help: "Copy pages from WARC metadata")
+    @Flag(name: [.customLong("copy-pages")], help: "Copy --pages/--extra-pages files byte-as-is (validated first; invalid pages aborts)")
     var copyPages: Bool = false
 
     @Option(name: [.customLong("extra-pages")], help: "Extra pages JSONL file")

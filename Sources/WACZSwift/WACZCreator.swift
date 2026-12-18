@@ -60,6 +60,17 @@ public struct WACZCreator: Sendable {
     public func create(options: WACZCreatorOptions) throws {
         let fm = FileManager.default
 
+        // --copy-pages (upstream py-wacz wacz/main.py): validate the passed
+        // pages file before any output is written and keep its bytes to copy
+        // as-is. Invalid pages aborts creation with no archive written.
+        var copiedPagesData: Data?
+        if options.copyPages, let customPagesURL = options.customPages {
+            guard PageSerializer().validatePagesJSONLFile(at: customPagesURL) else {
+                throw WACZError.invalidWACZ("Unable to create WACZ without valid pages.jsonl file: \(customPagesURL.lastPathComponent)")
+            }
+            copiedPagesData = try Data(contentsOf: customPagesURL)
+        }
+
         // Remove existing output file
         if fm.fileExists(atPath: options.output.path) {
             try fm.removeItem(at: options.output)
@@ -77,14 +88,20 @@ public struct WACZCreator: Sendable {
         let detector = PageDetector(extractText: options.extractText)
         var pages: [Page]
 
-        if let customPagesURL = options.customPages {
+        if copiedPagesData != nil {
+            // Validated raw bytes are written at step 5; no deserialize,
+            // no detection, no generated page list under --copy-pages.
+            pages = []
+        } else if let customPagesURL = options.customPages {
             // Load custom pages
             let customData = try Data(contentsOf: customPagesURL)
             let serializer = PageSerializer()
             let (_, customPages) = try serializer.deserialize(from: customData)
             pages = customPages
-        } else {
+        } else if !options.copyPages {
             pages = try detector.detectPages(from: options.inputs)
+        } else {
+            pages = []
         }
 
         // 2. Write CDX index (DEFLATE — plain text, discoverable by wabac.js)
@@ -105,9 +122,11 @@ public struct WACZCreator: Sendable {
             )
         }
 
-        // 4. Handle page splitting if seeds provided
+        // 4. Handle page splitting if seeds provided (generated extra lists
+        // are suppressed under --copy-pages, as upstream suppresses its
+        // generated extra page lists when copy_pages is set)
         var extraPagesList: [Page]?
-        if let seeds = options.splitSeeds, !seeds.isEmpty {
+        if !options.copyPages, let seeds = options.splitSeeds, !seeds.isEmpty {
             let (seedPages, secondaryPages) = detector.splitSeeds(pages: pages, seeds: seeds)
             pages = seedPages
             if !secondaryPages.isEmpty {
@@ -115,10 +134,17 @@ public struct WACZCreator: Sendable {
             }
         }
 
-        // 5. Write pages JSONL (DEFLATE)
+        // 5. Write pages JSONL (DEFLATE). Under --copy-pages the validated
+        // --pages bytes are copied as-is; with no --pages file upstream
+        // generates no pages list at all when copy_pages is set.
         let serializer = PageSerializer()
-        let pagesData = try serializer.serialize(pages: pages, hasText: options.extractText)
-        try addDeflateEntry(to: archive, path: pageIndex, data: pagesData)
+        if let copiedPagesData {
+            print("Copying passed pages.jsonl file to WACZ")
+            try addDeflateEntry(to: archive, path: pageIndex, data: copiedPagesData)
+        } else if !options.copyPages {
+            let pagesData = try serializer.serialize(pages: pages, hasText: options.extractText)
+            try addDeflateEntry(to: archive, path: pageIndex, data: pagesData)
+        }
 
         // 5b. Write extra pages if present
         if let extraPages = extraPagesList {
@@ -126,10 +152,22 @@ public struct WACZCreator: Sendable {
             try addDeflateEntry(to: archive, path: extraPagesIndex, data: extraData)
         }
 
-        // 5c. Copy extra pages file if provided
+        // 5c. Copy extra pages file if provided. Under --copy-pages it is
+        // copied as-is only when valid; invalid input is ignored with a
+        // warning and creation continues (upstream wacz/main.py).
         if let extraPagesURL = options.extraPages {
-            let extraData = try Data(contentsOf: extraPagesURL)
-            try addDeflateEntry(to: archive, path: extraPagesIndex, data: extraData)
+            if options.copyPages {
+                if PageSerializer().validatePagesJSONLFile(at: extraPagesURL) {
+                    print("Copying passed extraPages.jsonl file to WACZ")
+                    let extraData = try Data(contentsOf: extraPagesURL)
+                    try addDeflateEntry(to: archive, path: extraPagesIndex, data: extraData)
+                } else {
+                    print("Ignoring invalid extraPages.jsonl file")
+                }
+            } else {
+                let extraData = try Data(contentsOf: extraPagesURL)
+                try addDeflateEntry(to: archive, path: extraPagesIndex, data: extraData)
+            }
         }
 
         // 6. Write log files if log directory specified

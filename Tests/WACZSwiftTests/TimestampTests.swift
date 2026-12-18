@@ -41,4 +41,22 @@ struct TimestampTests {
         let iso = isoDate(from: date)
         #expect(iso == "2024-06-01T00:00:00Z")
     }
+
+    // Lock-in (upstream R3 / #57): datapackage `created` is UTC
+    // "yyyy-MM-dd'T'HH:mm:ss'Z'" with no fractional seconds or offset suffix.
+    @Test("Datapackage created format is pinned UTC ISO8601 seconds")
+    func createdFormatPin() {
+        let created = Datapackage().created
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+
+        let parsed = formatter.date(from: created)
+        #expect(parsed != nil)
+        #expect(formatter.string(from: parsed!) == created)
+        #expect(WARCDate.string(from: parsed!) == created)
+        #expect(nowISO().hasSuffix("Z"))
+    }
 }
