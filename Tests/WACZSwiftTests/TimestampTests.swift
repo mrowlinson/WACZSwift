@@ -45,7 +45,7 @@ struct TimestampTests {
     // Lock-in (upstream R3 / #57): datapackage `created` is UTC
     // "yyyy-MM-dd'T'HH:mm:ss'Z'" with no fractional seconds or offset suffix.
     @Test("Datapackage created format is pinned UTC ISO8601 seconds")
-    func createdFormatPin() {
+    func createdFormatPin() throws {
         let created = Datapackage().created
 
         let formatter = DateFormatter()
@@ -53,10 +53,12 @@ struct TimestampTests {
         formatter.timeZone = TimeZone(identifier: "UTC")
         formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
 
-        let parsed = formatter.date(from: created)
-        #expect(parsed != nil)
-        #expect(formatter.string(from: parsed!) == created)
-        #expect(WARCDate.string(from: parsed!) == created)
+        let parsed = try #require(formatter.date(from: created))
+        // UTC pin: a local-timezone regression (literal 'Z' over local
+        // time) would shift the parsed instant from now by the local offset.
+        #expect(abs(parsed.timeIntervalSince(Date())) < 5, "created \(created) must be within seconds of now")
+        #expect(formatter.string(from: parsed) == created)
+        #expect(WARCDate.string(from: parsed) == created)
         #expect(nowISO().hasSuffix("Z"))
     }
 }

@@ -368,9 +368,10 @@ struct WACZCreatorTests {
         let extraURL = try writeScratchFile(in: dir, name: "extraPages.jsonl", contents: Self.validExtraPagesJSONL)
         let output = dir.appendingPathComponent("copy.wacz")
 
-        // splitSeeds matches no page URL, so a generated extra list would be
-        // produced on the default path; copy-pages must suppress generation
-        // and write only the raw extra-pages bytes.
+        // splitSeeds is passed only to exercise the combination. Note: this
+        // does NOT cover the step-4 `!options.copyPages` split-seeds guard —
+        // under copy paths `pages == []`, so the guard is not load-bearing
+        // there (see PORTED_FROM.md).
         let options = WACZCreatorOptions(
             inputs: [try fixtureURL()],
             output: output,
@@ -387,6 +388,11 @@ struct WACZCreatorTests {
 
         let extraData = try zipEntryData(output, path: "pages/extraPages.jsonl")
         #expect(extraData == Data(Self.validExtraPagesJSONL.utf8), "pages/extraPages.jsonl must be byte-identical to the --extra-pages file")
+
+        // Round-trip: copy-pages output (valid --pages + extra) must pass
+        // Swift's own validator, datapackage resources included.
+        let result = try WACZValidator().validate(at: output)
+        #expect(result.isValid, "copy-pages output must validate: \(result.errors)")
     }
 
     @Test("copy-pages with invalid pages aborts and writes no archive")
@@ -411,15 +417,40 @@ struct WACZCreatorTests {
                 copyPages: true
             )
 
-            var threw = false
+            var threwInvalidPages = false
             do {
                 try WACZCreator().create(options: options)
+            } catch let error as WACZError {
+                if case .invalidPagesFile = error {
+                    threwInvalidPages = true
+                }
             } catch {
-                threw = true
+                threwInvalidPages = false
             }
-            #expect(threw, "invalid --pages with --copy-pages must abort (\(testCase.name))")
+            #expect(threwInvalidPages, "invalid --pages with --copy-pages must abort with invalidPagesFile (\(testCase.name))")
             #expect(!FileManager.default.fileExists(atPath: output.path), "no archive may be written on abort (\(testCase.name))")
         }
+
+        // Invalid-pages abort leaves a pre-existing output file untouched:
+        // validation runs before the existing output is removed.
+        let badPagesURL = try writeScratchFile(in: dir, name: "preexisting-invalid.jsonl", contents: "{broken\n")
+        let preexistingOutput = dir.appendingPathComponent("preexisting.wacz")
+        let sentinel = Data("pre-existing archive bytes".utf8)
+        try sentinel.write(to: preexistingOutput)
+        let preexistingOptions = WACZCreatorOptions(
+            inputs: [try fixtureURL()],
+            output: preexistingOutput,
+            customPages: badPagesURL,
+            copyPages: true
+        )
+        var threw = false
+        do {
+            try WACZCreator().create(options: preexistingOptions)
+        } catch {
+            threw = true
+        }
+        #expect(threw, "invalid --pages must abort even when output pre-exists")
+        #expect(try Data(contentsOf: preexistingOutput) == sentinel, "pre-existing output must be untouched on abort")
     }
 
     @Test("copy-pages with invalid extra-pages ignores it and still creates")
@@ -432,6 +463,10 @@ struct WACZCreatorTests {
         let cases: [(name: String, contents: String)] = [
             ("invalid.txt", "Not a JSONL file\n"),
             ("invalid.jsonl", "{broken json\n"),
+            // Page line is a JSON array, not an object.
+            ("array-line.jsonl", "{\"format\": \"json-pages-1.0\", \"id\": \"extra-pages\"}\n[1,2]\n"),
+            // Page line missing `ts`.
+            ("no-ts.jsonl", "{\"format\": \"json-pages-1.0\", \"id\": \"extra-pages\"}\n{\"url\": \"https://example.com/\"}\n"),
         ]
 
         for (index, testCase) in cases.enumerated() {
@@ -452,6 +487,21 @@ struct WACZCreatorTests {
             let extraData = try zipEntryData(output, path: "pages/extraPages.jsonl")
             #expect(extraData == nil, "invalid --extra-pages must be ignored, no entry written (\(testCase.name))")
         }
+
+        // Non-UTF-8 extra-pages bytes are invalid: ignored, creation succeeds.
+        let nonUTF8URL = dir.appendingPathComponent("nonutf8.jsonl")
+        try Data([0xFF, 0xD8, 0xFF, 0x00]).write(to: nonUTF8URL)
+        let nonUTF8Output = dir.appendingPathComponent("extra-nonutf8.wacz")
+        let nonUTF8Options = WACZCreatorOptions(
+            inputs: [try fixtureURL()],
+            output: nonUTF8Output,
+            customPages: pagesURL,
+            copyPages: true,
+            extraPages: nonUTF8URL
+        )
+        try WACZCreator().create(options: nonUTF8Options)
+        #expect(try zipEntryData(nonUTF8Output, path: "pages/extraPages.jsonl") == nil, "non-UTF-8 --extra-pages must be ignored")
+        #expect(try zipEntryData(nonUTF8Output, path: "pages/pages.jsonl") == Data(Self.validPagesJSONL.utf8), "valid --pages still copied byte-as-is (nonutf8.jsonl)")
     }
 
     @Test("default path re-serializes custom pages (unknown fields dropped)")
@@ -473,6 +523,12 @@ struct WACZCreatorTests {
         try WACZCreator().create(options: options)
 
         let pagesData = try zipEntryData(output, path: "pages/pages.jsonl")
+        // Default-path pin: exact bytes equal
+        // serialize(deserialize(input).pages, hasText: false).
+        let deserialized = try PageSerializer().deserialize(from: Data(Self.validPagesJSONL.utf8))
+        let expected = try PageSerializer().serialize(pages: deserialized.pages, hasText: false)
+        #expect(pagesData == expected, "default path must equal serialize(deserialize(pages).pages, hasText: false)")
+
         let pagesText = pagesData.flatMap { String(data: $0, encoding: .utf8) }
         #expect(pagesText?.contains("https://example.com/") == true)
         #expect(pagesText?.contains("json-pages-1.0") == true)
@@ -506,6 +562,12 @@ struct WACZCreatorTests {
         #expect(generatedPages == nil)
         let copiedExtra = try zipEntryData(output, path: "pages/extraPages.jsonl")
         #expect(copiedExtra == Data(Self.validExtraPagesJSONL.utf8))
+
+        // Chosen outcome (upstream parity, option (a) in the pre-merge
+        // review): the pageless archive fails Swift validation.
+        let result = try WACZValidator().validate(at: output)
+        #expect(!result.isValid, "copy-pages without --pages archive must fail validation")
+        #expect(result.errors.contains("Missing required file: pages/pages.jsonl"), "Validation errors: \(result.errors)")
     }
 
     @Test("pages JSONL validator mirrors upstream key checks")
@@ -530,6 +592,12 @@ struct WACZCreatorTests {
             ("blank-line.jsonl", "{\"format\": \"json-pages-1.0\", \"id\": \"pages\"}\n\n{\"url\": \"https://example.com/\", \"ts\": \"2024-03-20T20:41:17Z\"}\n", false),
             // Wrong extension even with valid content.
             ("valid.txt", Self.validPagesJSONL + "\n", false),
+            // Upstream lowercases before the extension check
+            // (`filename.lower().endswith(".jsonl")`, wacz/util.py:115).
+            ("PAGES.JSONL", Self.validPagesJSONL + "\n", true),
+            ("Mixed.Jsonl", Self.validPagesJSONL + "\n", true),
+            // First line is a JSON array, not an object.
+            ("array-first.jsonl", "[1,2]\n", false),
         ]
 
         for testCase in cases {
